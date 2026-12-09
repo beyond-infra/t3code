@@ -87,3 +87,25 @@ test("nested directories, binary files, Unicode names, permissions and links are
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("handles filenames near the filesystem limit without exceeding temporary name limits", async () => {
+  const root = await mkdtemp(join(tmpdir(), "t3-long-name-"));
+  try {
+    const source = join(root, "source");
+    const destination = join(root, "destination");
+    await mkdir(source);
+    await mkdir(destination);
+    const name = "a".repeat(240);
+    await writeFile(join(source, name), "long name");
+    const manifest = await createDirectorySyncManifest(source, ".");
+    const result = await syncDirectory(destination, manifest.files, async (file) =>
+      (async function* () {
+        yield await readFile(join(source, file.path));
+      })(),
+    );
+    assert.equal(result.transferredFiles, 1);
+    assert.equal(await readFile(join(destination, name), "utf8"), "long name");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
