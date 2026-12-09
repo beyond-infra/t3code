@@ -13,7 +13,7 @@ import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
 import { T, useGT, useMessages } from "gt-react";
-import { ChevronsDownUpIcon, ChevronsUpDownIcon } from "lucide-react";
+import { ChevronsDownUpIcon, ChevronsUpDownIcon, DownloadIcon } from "lucide-react";
 import { type Ref, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { Button } from "~/components/ui/button";
@@ -48,6 +48,7 @@ import { buildFileTreePathUpdates, shouldRebuildFileTree } from "./fileTreePathR
 import { loadFileAncestors } from "./loadFileAncestors";
 import { useDirectoryEntries } from "./useDirectoryEntries";
 import { useFileDownload } from "./useFileDownload";
+import { useDirectorySync } from "./useDirectorySync";
 import { useProjectPathSearch } from "~/state/queries";
 import type { FileTabMode } from "~/rightPanelStore";
 import { isMacPlatform } from "~/lib/utils";
@@ -192,6 +193,7 @@ export default function FileBrowserPanel({
   const composerRef = useComposerHandleContext();
   const fileContextMenu = useFileContextMenu(environmentId);
   const downloadFile = useFileDownload(environmentId);
+  const syncDirectory = useDirectorySync(environmentId);
   const {
     entries: directoryEntries,
     load,
@@ -265,6 +267,9 @@ export default function FileBrowserPanel({
             ...(downloadFile && item.kind !== "directory"
               ? [{ id: "download", label: gt({ context: "verb, saves a file" })`Download` }]
               : []),
+            ...(syncDirectory && item.kind === "directory"
+              ? [{ id: "sync-directory", label: gt`Sync to this computer` }]
+              : []),
             { id: "copy-path", label: gt`Copy path` },
             { id: "copy-mention", label: gt`Copy mention` },
             { id: "add-to-chat", label: gt`Add to chat` },
@@ -282,6 +287,10 @@ export default function FileBrowserPanel({
         }
         if (clicked === "open-preview") {
           onOpenFilePreview?.(panelPath(relativePath));
+          return;
+        }
+        if (clicked === "sync-directory") {
+          syncDirectory?.(cwd, relativePath);
           return;
         }
         if (clicked === "download") {
@@ -670,6 +679,22 @@ export default function FileBrowserPanel({
         data-surface-subheader
       >
         <RefreshFilesButton isPending={isPending} onRefresh={handleRefresh} />
+        {syncDirectory ? (
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Sync project to this computer`}
+                onClick={() => syncDirectory(cwd, ".")}
+              />
+            }
+            label={gt`Sync project to this computer`}
+          >
+            <DownloadIcon className="size-3.5" />
+          </SharedTooltipTrigger>
+        ) : null}
         <FileSearchField
           ref={searchInputRef}
           name="project-files-search"

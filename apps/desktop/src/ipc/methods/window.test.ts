@@ -12,13 +12,15 @@ import * as Stream from "effect/Stream";
 import { vi } from "vite-plus/test";
 import type * as Electron from "electron";
 
-const { focusedWebContents, ownerWindow } = vi.hoisted(() => ({
+const { focusedWebContents, ownerWindow, showOpenDialog } = vi.hoisted(() => ({
   focusedWebContents: vi.fn(),
   ownerWindow: vi.fn(),
+  showOpenDialog: vi.fn(),
 }));
 vi.mock("electron", () => ({
   webContents: { getFocusedWebContents: focusedWebContents },
   BrowserWindow: { fromWebContents: ownerWindow },
+  dialog: { showOpenDialog },
 }));
 
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
@@ -37,6 +39,7 @@ import {
   getLocalEnvironmentBootstraps,
   installRelayTelemetryEnabled,
   pickFolder,
+  syncDirectoryToLocal,
   probeRemoteEditors,
   readMedia,
   syncHtmlFullscreen,
@@ -480,4 +483,67 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       assert.include(editors, "vscode");
       assert.include(editors, "webstorm");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("directory sync uses the chosen destination and reuses its session", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-desktop-sync-" });
+    showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [root] });
+    const data = new TextEncoder().encode("hello");
+    const fetch = vi.fn(async () => new Response(data));
+    const main = {
+      id: 17,
+      webContents: { id: 17, session: { fetch } },
+    } as unknown as Electron.BrowserWindow;
+    const event = { sender: { id: 17 } } as Electron.IpcMainInvokeEvent;
+    const layer = Layer.mock(ElectronWindow.ElectronWindow)({ main: Effect.succeedSome(main) });
+    const start = yield* syncDirectoryToLocal
+      .handler({ directories: ["empty"], symlinks: [], files: [] }, event)
+      .pipe(Effect.provide(layer));
+    assert.isNotNull(start);
+    const session = start as { sessionId: string };
+    const file = {
+      path: "file.txt",
+      size: 5,
+      sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+      mode: 0o644,
+      mtimeMs: 1700000000000,
+      url: "https://server.invalid/api/assets/token/file.txt",
+    };
+    const sync = () =>
+      syncDirectoryToLocal
+        .handler(
+          { sessionId: session.sessionId, directories: [], symlinks: [], files: [file] },
+          event,
+        )
+        .pipe(Effect.provide(layer));
+    const check = () =>
+      syncDirectoryToLocal
+        .handler(
+          {
+            sessionId: session.sessionId,
+            checkOnly: true,
+            directories: [],
+            symlinks: [],
+            files: [{ ...file, url: "" }],
+          },
+          event,
+        )
+        .pipe(Effect.provide(layer));
+    assert.equal(((yield* check()) as { needsTransfer: boolean }).needsTransfer, true);
+    assert.equal(fetch.mock.calls.length, 0);
+    assert.equal(((yield* sync()) as { transferredFiles: number }).transferredFiles, 1);
+    assert.equal(((yield* check()) as { needsTransfer: boolean }).needsTransfer, false);
+    assert.equal(((yield* sync()) as { transferredFiles: number }).transferredFiles, 0);
+    assert.equal(fetch.mock.calls.length, 1);
+    assert.equal(yield* fs.readFileString(path.join(root, "file.txt")), "hello");
+    yield* syncDirectoryToLocal
+      .handler(
+        { sessionId: session.sessionId, finish: true, directories: [], symlinks: [], files: [] },
+        event,
+      )
+      .pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
