@@ -9,6 +9,7 @@ import { projectEnvironment } from "~/state/projects";
 import { readPreparedConnection, useEnvironmentScope } from "~/state/session";
 import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
 import { toastManager } from "../ui/toast";
+import { runDirectorySync } from "./directorySyncFlow";
 
 export function useDirectorySync(environmentId: EnvironmentId) {
   const gt = useGT();
@@ -26,38 +27,18 @@ export function useDirectorySync(environmentId: EnvironmentId) {
     void (async () => {
       const httpBaseUrl = readPreparedConnection(environmentId)?.httpBaseUrl;
       if (!httpBaseUrl) throw new Error("Reconnect to the environment and try again.");
-      const bridge = window.desktopBridge!;
-      const started = await bridge.syncDirectory({ files: [], directories: [], symlinks: [] });
-      if (!started) return;
-      let transferredFiles = 0;
-      const progress = toastManager.add({ type: "loading", title: gt`Preparing directory sync` });
+      let progress: string | undefined;
       try {
-        const result = await manifest({ environmentId, input: { cwd, directoryPath } });
-        if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-        const initialized = await bridge.syncDirectory({
-          sessionId: started.sessionId,
-          files: [],
-          directories: result.value.directories,
-          symlinks: result.value.symlinks,
-        });
-        if (!initialized) throw new Error("Sync session ended.");
-        toastManager.update(progress, {
-          title: gt`Syncing directory`,
-          description: `0 / ${result.value.files.length}`,
-        });
-        for (let offset = 0; offset < result.value.files.length; offset += 1) {
-          const files = [];
-          for (const file of result.value.files.slice(offset, offset + 1)) {
-            const checked = await bridge.syncDirectory({
-              sessionId: started.sessionId,
-              checkOnly: true,
-              files: [{ ...file, url: "" }],
-              directories: [],
-              symlinks: [],
-            });
-            if (!checked) throw new Error("Sync session ended.");
-            if (!checked.needsTransfer) continue;
-            const resourcePath = `${directoryPath.replace(/\/$/, "")}/${file.path}`;
+        const transferredFiles = await runDirectorySync({
+          sync: window.desktopBridge!.syncDirectory,
+          loadManifest: async () => {
+            progress = toastManager.add({ type: "loading", title: gt`Preparing directory sync` });
+            const result = await manifest({ environmentId, input: { cwd, directoryPath } });
+            if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+            return result.value;
+          },
+          createUrl: async (path) => {
+            const resourcePath = `${directoryPath.replace(/\/$/, "")}/${path}`;
             const issued = await createUrl({
               environmentId,
               input: {
@@ -72,37 +53,25 @@ export function useDirectorySync(environmentId: EnvironmentId) {
             if (issued._tag === "Failure") throw squashAtomCommandFailure(issued);
             const url = resolveAssetUrl(httpBaseUrl, issued.value.relativeUrl);
             if (!url) throw new Error("The file could not be loaded.");
-            files.push({ ...file, url });
-          }
-          const done = await bridge.syncDirectory({
-            sessionId: started.sessionId,
-            files,
-            directories: [],
-            symlinks: [],
+            return url;
+          },
+          onProgress: (done, total) => {
+            if (progress)
+              toastManager.update(progress, {
+                title: gt`Syncing directory`,
+                description: `${done} / ${total}`,
+              });
+          },
+        });
+        if (transferredFiles !== null)
+          toastManager.add({
+            type: "success",
+            title: gt`Directory synchronized`,
+            description: `${transferredFiles} files`,
           });
-          if (!done) throw new Error("Sync session ended.");
-          transferredFiles += done.transferredFiles;
-          toastManager.update(progress, {
-            description: `${offset + 1} / ${result.value.files.length}`,
-          });
-        }
       } finally {
-        toastManager.close(progress);
-        await bridge
-          .syncDirectory({
-            sessionId: started.sessionId,
-            finish: true,
-            files: [],
-            directories: [],
-            symlinks: [],
-          })
-          .catch(() => {});
+        if (progress) toastManager.close(progress);
       }
-      toastManager.add({
-        type: "success",
-        title: gt`Directory synchronized`,
-        description: `${transferredFiles} files`,
-      });
     })().catch((cause: unknown) =>
       toastManager.add({
         type: "error",
