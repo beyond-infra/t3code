@@ -125,6 +125,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     const enabled = ipcRenderer.sendSync(IpcChannels.GET_RELAY_TELEMETRY_ENABLED_CHANNEL);
     return enabled === null ? null : enabled === true;
   },
+  syncDirectory: (input) => ipcRenderer.invoke(IpcChannels.SYNC_DIRECTORY_CHANNEL, input),
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   getClientPlatform: () => clientPlatform,
   restartAudioService: () => ipcRenderer.invoke(IpcChannels.RESTART_AUDIO_SERVICE_CHANNEL),

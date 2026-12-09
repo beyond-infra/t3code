@@ -1,3 +1,4 @@
+import { syncDirectory } from "../../directorySync.ts";
 import {
   ContextMenuItemSchema,
   ContextMenuSource,
@@ -702,4 +703,106 @@ export const restartAudioService = DesktopIpc.makeIpcMethod({
   payload: Schema.Void,
   result: Schema.Boolean,
   handler: ElectronAudio.restart,
+});
+
+const directorySyncSessions = new Map<string, { path: string; owner: number; lastUsed: number }>();
+
+export const syncDirectoryToLocal = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.SYNC_DIRECTORY_CHANNEL,
+  payload: Schema.Struct({
+    sessionId: Schema.optional(Schema.String),
+    finish: Schema.optional(Schema.Boolean),
+    checkOnly: Schema.optional(Schema.Boolean),
+    directories: Schema.Array(Schema.String),
+    symlinks: Schema.Array(Schema.Struct({ path: Schema.String, target: Schema.String })),
+    files: Schema.Array(
+      Schema.Struct({
+        path: Schema.String,
+        size: Schema.Number,
+        sha256: Schema.String,
+        mode: Schema.Number,
+        mtimeMs: Schema.Number,
+        url: Schema.String,
+      }),
+    ),
+  }),
+  result: Schema.NullOr(
+    Schema.Struct({
+      sessionId: Schema.String,
+      transferredFiles: Schema.Number,
+      transferredBytes: Schema.Number,
+      needsTransfer: Schema.optional(Schema.Boolean),
+    }),
+  ),
+  handler: Effect.fn("desktop.ipc.window.syncDirectory")(function* (
+    { files, directories, symlinks, sessionId, finish, checkOnly },
+    event,
+  ) {
+    const window = yield* (yield* ElectronWindow.ElectronWindow).main;
+    if (
+      event === undefined ||
+      Option.isNone(window) ||
+      window.value.webContents.id !== event.sender.id
+    )
+      return null;
+    // @effect-diagnostics-next-line globalDateInEffect:off - Expire only transient in-memory session handles.
+    const now = Date.now();
+    for (const [id, session] of directorySyncSessions) {
+      if (now - session.lastUsed > 24 * 60 * 60 * 1000) directorySyncSessions.delete(id);
+    }
+    let id = sessionId;
+    let session = id ? directorySyncSessions.get(id) : undefined;
+    if (id && (!session || session.owner !== event.sender.id))
+      throw new Error("Sync session expired");
+    if (!session) {
+      const selected = yield* Effect.promise(() =>
+        Electron.dialog.showOpenDialog(window.value, {
+          properties: ["openDirectory", "createDirectory"],
+        }),
+      );
+      if (selected.canceled || !selected.filePaths[0]) return null;
+      // @effect-diagnostics-next-line cryptoRandomUUIDInEffect:off - Local opaque session handle.
+      id = globalThis.crypto.randomUUID();
+      session = { path: selected.filePaths[0], owner: event.sender.id, lastUsed: now };
+      directorySyncSessions.set(id, session);
+    }
+    const currentId = id!;
+    session.lastUsed = now;
+    if (finish) {
+      directorySyncSessions.delete(currentId);
+      return { sessionId: currentId, transferredFiles: 0, transferredBytes: 0 };
+    }
+    const destination = session.path;
+    const needsTransferSignal = new Error("File transfer required");
+    const result = yield* Effect.promise(() =>
+      syncDirectory(
+        destination,
+        files,
+        async (file) => {
+          if (checkOnly) throw needsTransferSignal;
+          const url = new URL((file as (typeof files)[number]).url);
+          if (!/^https?:$/.test(url.protocol) || !url.pathname.startsWith("/api/assets/"))
+            throw new Error("Invalid file URL");
+          const response = await window.value.webContents.session.fetch(url.toString(), {
+            credentials: "include",
+            redirect: "error",
+          });
+          if (!response.ok || !response.body)
+            throw new Error(`File request failed: ${response.status}`);
+          return response.body as unknown as AsyncIterable<Uint8Array>;
+        },
+        directories,
+        symlinks,
+      )
+        .then((value) => ({ ...value, needsTransfer: false }))
+        .catch((error: unknown) => {
+          if (error === needsTransferSignal)
+            return { transferredFiles: 0, transferredBytes: 0, needsTransfer: true };
+          throw error;
+        }),
+    );
+    // @effect-diagnostics-next-line globalDateInEffect:off - Refresh the idle timer after a long transfer.
+    session.lastUsed = Date.now();
+    return { sessionId: currentId, ...result };
+  }),
 });

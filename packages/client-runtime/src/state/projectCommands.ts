@@ -154,6 +154,11 @@ export function createProjectEnvironmentAtoms<R, E>(
           (result, isCurrent) => fileMetadata.rememberEntries(input.cwd, result.entries, isCurrent),
         ),
     }),
+    directorySyncManifest: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:projects:directory-sync-manifest",
+      tag: WS_METHODS.projectsDirectorySyncManifest,
+      staleTimeMs: 0,
+    }),
     listEntries: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:projects:list-entries",
       tag: WS_METHODS.projectsListEntries,

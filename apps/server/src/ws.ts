@@ -1,3 +1,4 @@
+import { createDirectorySyncManifest } from "./workspace/DirectorySyncManifest.ts";
 import {
   AgentToolsListError,
   GitCommandError,
@@ -3975,6 +3976,16 @@ export const layerWsRpc = (
                 }),
             ),
           ),
+        [WS_METHODS.projectsDirectorySyncManifest]: (input) =>
+          Effect.tryPromise({
+            try: () => createDirectorySyncManifest(input.cwd, input.directoryPath ?? "."),
+            catch: (cause) =>
+              new ProjectListEntriesError({
+                cwd: input.cwd,
+                failure: "directory_list_failed",
+                cause,
+              }),
+          }),
         [WS_METHODS.projectsListEntries]: (input) =>
           workspaceEntries.list(input).pipe(
             Effect.mapError(

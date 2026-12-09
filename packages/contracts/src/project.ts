@@ -340,6 +340,20 @@ export const ProjectListEntriesInput = Schema.Struct({
 });
 export type ProjectListEntriesInput = typeof ProjectListEntriesInput.Type;
 
+export const ProjectDirectorySyncManifestResult = Schema.Struct({
+  directories: Schema.Array(Schema.String),
+  symlinks: Schema.Array(Schema.Struct({ path: Schema.String, target: Schema.String })),
+  files: Schema.Array(
+    Schema.Struct({
+      path: Schema.NonEmptyString,
+      size: Schema.Number,
+      sha256: Schema.String,
+      mode: Schema.Number,
+      mtimeMs: Schema.Number,
+    }),
+  ),
+});
+
 export const ProjectListEntriesResult = Schema.Struct({
   entries: Schema.Array(ProjectEntry),
   truncated: Schema.Boolean,

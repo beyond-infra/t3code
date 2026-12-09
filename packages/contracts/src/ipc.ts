@@ -1124,6 +1124,26 @@ export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
 export interface DesktopBridge {
+  syncDirectory: (input: {
+    sessionId?: string;
+    finish?: boolean;
+    checkOnly?: boolean;
+    directories: readonly string[];
+    symlinks: readonly { path: string; target: string }[];
+    files: readonly {
+      path: string;
+      size: number;
+      sha256: string;
+      mode: number;
+      mtimeMs: number;
+      url: string;
+    }[];
+  }) => Promise<{
+    sessionId: string;
+    transferredFiles: number;
+    transferredBytes: number;
+    needsTransfer?: boolean;
+  } | null>;
   isCustomFrontend?: () => boolean;
   restoreBundledFrontend?: () => Promise<void>;
   readonly connectConfig?: {
