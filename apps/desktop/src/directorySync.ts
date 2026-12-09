@@ -13,7 +13,7 @@ import {
   symlink,
   utimes,
 } from "node:fs/promises";
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 
 export type SyncFile = {
@@ -110,7 +110,7 @@ export async function syncDirectory(
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    const temp = resolve(dirname(target), `.${basename(target)}.${randomUUID()}.part`);
+    const temp = resolve(dirname(target), `.t3-sync-${randomUUID()}.part`);
     try {
       const handle = await open(temp, "wx", 0o600);
       const hash = createHash("sha256");
@@ -164,7 +164,7 @@ export async function syncDirectory(
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    const temporaryLink = resolve(parent, `.${basename(destination)}.${randomUUID()}.part`);
+    const temporaryLink = resolve(parent, `.t3-sync-${randomUUID()}.part`);
     try {
       await symlink(link.target, temporaryLink);
       await rename(temporaryLink, destination);
