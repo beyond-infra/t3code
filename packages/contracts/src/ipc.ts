@@ -1,3 +1,4 @@
+import { DirectorySyncFile, ProjectDirectorySyncManifestResult } from "./project.ts";
 import * as Schema from "effect/Schema";
 import type { DatabaseMigrationProgress } from "./server.ts";
 import type { PreviewCaptureFailureEncoded } from "./previewCapture.ts";
@@ -1123,27 +1124,39 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
+export const DesktopDirectorySyncInput = Schema.Struct({
+  sessionId: Schema.optional(Schema.String),
+  finish: Schema.optional(Schema.Boolean),
+  checkOnly: Schema.optional(Schema.Boolean),
+  inspect: Schema.optional(Schema.Boolean),
+  remoteBaseUrl: Schema.optional(Schema.String),
+  folderScope: Schema.optional(
+    Schema.Struct({
+      environmentId: EnvironmentId,
+      projectKey: Schema.NonEmptyString,
+      directoryPath: Schema.NonEmptyString,
+    }),
+  ),
+  restoreFolder: Schema.optional(Schema.Boolean),
+  upload: Schema.optional(Schema.Struct({ file: DirectorySyncFile, relativeUrl: Schema.String })),
+  directories: Schema.Array(Schema.String),
+  symlinks: Schema.Array(Schema.Struct({ path: Schema.String, target: Schema.String })),
+  files: Schema.Array(Schema.Struct({ ...DirectorySyncFile.fields, url: Schema.String })),
+});
+export type DesktopDirectorySyncInput = typeof DesktopDirectorySyncInput.Type;
+
+export const DesktopDirectorySyncResult = Schema.Struct({
+  sessionId: Schema.String,
+  transferredFiles: Schema.Number,
+  transferredBytes: Schema.Number,
+  needsTransfer: Schema.optional(Schema.Boolean),
+  localPath: Schema.optional(Schema.String),
+  manifest: Schema.optional(ProjectDirectorySyncManifestResult),
+});
+export type DesktopDirectorySyncResult = typeof DesktopDirectorySyncResult.Type;
+
 export interface DesktopBridge {
-  syncDirectory: (input: {
-    sessionId?: string;
-    finish?: boolean;
-    checkOnly?: boolean;
-    directories: readonly string[];
-    symlinks: readonly { path: string; target: string }[];
-    files: readonly {
-      path: string;
-      size: number;
-      sha256: string;
-      mode: number;
-      mtimeMs: number;
-      url: string;
-    }[];
-  }) => Promise<{
-    sessionId: string;
-    transferredFiles: number;
-    transferredBytes: number;
-    needsTransfer?: boolean;
-  } | null>;
+  syncDirectory: (input: DesktopDirectorySyncInput) => Promise<DesktopDirectorySyncResult | null>;
   isCustomFrontend?: () => boolean;
   restoreBundledFrontend?: () => Promise<void>;
   chooseCustomFrontend?: () => Promise<void>;

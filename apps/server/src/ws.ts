@@ -1,4 +1,5 @@
-import { createDirectorySyncManifest } from "./workspace/DirectorySyncManifest.ts";
+import { createDirectorySyncManifest } from "@t3tools/shared/directorySync";
+import { issueWorkspaceUploadUrl } from "./workspace/WorkspaceUpload.ts";
 import {
   AgentToolsListError,
   GitCommandError,
@@ -3980,6 +3981,18 @@ export const layerWsRpc = (
                 }),
             ),
           ),
+        [WS_METHODS.projectsCreateSyncDirectory]: (input) =>
+          workspaceFileSystem.createSyncDirectory(input).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProjectWriteFileError({
+                  ...input,
+                  ...projectFileFailureContext(cause),
+                  cause,
+                }),
+            ),
+          ),
+        [WS_METHODS.projectsCreateWorkspaceUpload]: issueWorkspaceUploadUrl,
         [WS_METHODS.projectsDirectorySyncManifest]: (input) =>
           Effect.tryPromise({
             try: () => createDirectorySyncManifest(input.cwd, input.directoryPath ?? "."),

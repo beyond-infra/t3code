@@ -1,32 +1,17 @@
 // @effect-diagnostics nodeBuiltinImport:off - Node streams and filesystem operations preserve incremental transfers.
-import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import {
-  chmod,
-  lstat,
-  mkdir,
-  open,
-  readlink,
-  realpath,
-  rename,
-  rm,
-  symlink,
-  utimes,
-} from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
-import { randomUUID } from "node:crypto";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+import { WORKSPACE_UPLOAD_MAX_BYTES, type DirectorySyncFile } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { writeVerifiedSyncFile } from "@t3tools/shared/directorySync";
 
-export type SyncFile = {
-  path: string;
-  size: number;
-  sha256: string;
-  mode: number;
-  mtimeMs: number;
-};
+export type SyncFile = DirectorySyncFile;
 
 async function hashFile(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  const hash = NodeCrypto.createHash("sha256");
+  for await (const chunk of NodeFS.createReadStream(path)) hash.update(chunk);
   return hash.digest("hex");
 }
 
@@ -38,7 +23,7 @@ export async function syncDirectory(
   directories: readonly string[] = [],
   symlinks: readonly { path: string; target: string }[] = [],
 ): Promise<{ transferredFiles: number; transferredBytes: number }> {
-  const root = await realpath(destination);
+  const root = await NodeFSP.realpath(destination);
   let transferredFiles = 0;
   let transferredBytes = 0;
   const seen = new Set<string>();
@@ -46,7 +31,7 @@ export async function syncDirectory(
     const parts = directory.split("/");
     if (
       !directory ||
-      isAbsolute(directory) ||
+      NodePath.isAbsolute(directory) ||
       directory.includes("\\") ||
       parts.some((part) => !part || part === "." || part === "..")
     ) {
@@ -54,13 +39,13 @@ export async function syncDirectory(
     }
     let current = root;
     for (const part of parts) {
-      current = resolve(current, part);
+      current = NodePath.resolve(current, part);
       try {
-        await mkdir(current);
+        await NodeFSP.mkdir(current);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }
-      const stat = await lstat(current);
+      const stat = await NodeFSP.lstat(current);
       if (!stat.isDirectory() || stat.isSymbolicLink())
         throw new Error(`Unsafe directory: ${current}`);
     }
@@ -68,7 +53,7 @@ export async function syncDirectory(
   for (const file of files) {
     if (
       !file.path ||
-      isAbsolute(file.path) ||
+      NodePath.isAbsolute(file.path) ||
       file.path.includes("\\") ||
       file.path.split("/").some((part) => !part || part === "." || part === "..") ||
       !Number.isSafeInteger(file.size) ||
@@ -83,65 +68,43 @@ export async function syncDirectory(
     }
     if (seen.has(file.path)) throw new Error(`Duplicate remote file: ${file.path}`);
     seen.add(file.path);
-    const target = resolve(root, file.path);
-    if (relative(root, target).startsWith(`..${sep}`)) throw new Error("Path escapes destination");
+    const target = NodePath.resolve(root, file.path);
+    if (NodePath.relative(root, target).startsWith(`..${NodePath.sep}`))
+      throw new Error("Path escapes destination");
     let parent = root;
     for (const part of file.path.split("/").slice(0, -1)) {
-      parent = resolve(parent, part);
+      parent = NodePath.resolve(parent, part);
       try {
-        await mkdir(parent);
+        await NodeFSP.mkdir(parent);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }
-      const stat = await lstat(parent);
+      const stat = await NodeFSP.lstat(parent);
       if (!stat.isDirectory() || stat.isSymbolicLink())
         throw new Error(`Unsafe directory: ${parent}`);
     }
     try {
-      const stat = await lstat(target);
+      const stat = await NodeFSP.lstat(target);
       if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`Unsafe file: ${target}`);
       if (stat.size === file.size && (await hashFile(target)) === file.sha256) {
-        if ((stat.mode & 0o777) !== file.mode) await chmod(target, file.mode);
+        if ((stat.mode & 0o777) !== file.mode) await NodeFSP.chmod(target, file.mode);
         if (Math.abs(stat.mtimeMs - file.mtimeMs) > 1) {
-          await utimes(target, file.mtimeMs / 1000, file.mtimeMs / 1000);
+          await NodeFSP.utimes(target, file.mtimeMs / 1000, file.mtimeMs / 1000);
         }
         continue;
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    const temp = resolve(dirname(target), `.t3-sync-${randomUUID()}.part`);
-    try {
-      const handle = await open(temp, "wx", 0o600);
-      const hash = createHash("sha256");
-      let bytes = 0;
-      try {
-        for await (const chunk of await fetchFile(file)) {
-          bytes += chunk.byteLength;
-          if (bytes > file.size) throw new Error(`File changed during transfer: ${file.path}`);
-          hash.update(chunk);
-          await handle.writeFile(chunk);
-        }
-      } finally {
-        await handle.close();
-      }
-      if (bytes !== file.size || hash.digest("hex") !== file.sha256) {
-        throw new Error(`File changed during transfer: ${file.path}`);
-      }
-      await chmod(temp, file.mode);
-      await utimes(temp, file.mtimeMs / 1000, file.mtimeMs / 1000);
-      await rename(temp, target);
-      transferredFiles++;
-      transferredBytes += bytes;
-    } finally {
-      await rm(temp, { force: true });
-    }
+    await writeVerifiedSyncFile(target, file, await fetchFile(file));
+    transferredFiles++;
+    transferredBytes += file.size;
   }
   for (const link of symlinks) {
     const parts = link.path.split("/");
     if (
       !link.path ||
-      isAbsolute(link.path) ||
+      NodePath.isAbsolute(link.path) ||
       link.path.includes("\\") ||
       parts.some((part) => !part || part === "." || part === "..") ||
       !link.target ||
@@ -149,28 +112,81 @@ export async function syncDirectory(
     ) {
       throw new Error(`Invalid remote symlink: ${link.path}`);
     }
-    const destination = resolve(root, link.path);
-    const parent = dirname(destination);
-    for (let current = parent; current !== root; current = dirname(current)) {
-      const entry = await lstat(current);
+    const destination = NodePath.resolve(root, link.path);
+    const parent = NodePath.dirname(destination);
+    for (let current = parent; current !== root; current = NodePath.dirname(current)) {
+      const entry = await NodeFSP.lstat(current);
       if (!entry.isDirectory() || entry.isSymbolicLink())
         throw new Error(`Unsafe directory: ${current}`);
     }
     try {
-      const entry = await lstat(destination);
+      const entry = await NodeFSP.lstat(destination);
       if (!entry.isSymbolicLink())
         throw new Error(`Cannot replace local file with symlink: ${link.path}`);
-      if ((await readlink(destination)) === link.target) continue;
+      if ((await NodeFSP.readlink(destination)) === link.target) continue;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    const temporaryLink = resolve(parent, `.t3-sync-${randomUUID()}.part`);
+    const temporaryLink = NodePath.resolve(parent, `.t3-sync-${NodeCrypto.randomUUID()}.part`);
     try {
-      await symlink(link.target, temporaryLink);
-      await rename(temporaryLink, destination);
+      await NodeFSP.symlink(link.target, temporaryLink);
+      await NodeFSP.rename(temporaryLink, destination);
     } finally {
-      await rm(temporaryLink, { force: true });
+      await NodeFSP.rm(temporaryLink, { force: true });
     }
   }
   return { transferredFiles, transferredBytes };
+}
+
+export async function readSyncUploadFile(
+  destination: string,
+  file: SyncFile,
+): Promise<ArrayBuffer> {
+  if (file.size > WORKSPACE_UPLOAD_MAX_BYTES) {
+    throw new Error("Uploads are limited to 50 MB per file.");
+  }
+  const segments = file.path.split("/");
+  if (
+    segments.some(
+      (segment) =>
+        !segment ||
+        segment === "." ||
+        segment === ".." ||
+        segment.includes("\\") ||
+        (HostProcess.Platform.defaultValue() === "win32" && segment.includes(":")),
+    )
+  ) {
+    throw new Error("Invalid local file path.");
+  }
+  const root = await NodeFSP.realpath(destination);
+  const filename = NodePath.resolve(root, ...segments);
+  if ((await NodeFSP.realpath(filename)) !== filename) throw new Error("The local file moved.");
+  const handle = await NodeFSP.open(
+    filename,
+    NodeFS.constants.O_RDONLY |
+      (NodeFS.constants.O_NOFOLLOW ?? 0) |
+      (NodeFS.constants.O_NONBLOCK ?? 0),
+  );
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size !== file.size) throw new Error("The local file changed.");
+    const contents = new Uint8Array(file.size);
+    let offset = 0;
+    while (offset < contents.length) {
+      const { bytesRead } = await handle.read(contents, offset, contents.length - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    const current = await handle.stat();
+    if (
+      current.size !== file.size ||
+      offset !== file.size ||
+      NodeCrypto.createHash("sha256").update(contents).digest("hex") !== file.sha256
+    ) {
+      throw new Error("The local file changed.");
+    }
+    return contents.buffer;
+  } finally {
+    await handle.close();
+  }
 }

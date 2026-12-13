@@ -4,6 +4,8 @@ import * as NodeFSP from "node:fs/promises";
 
 import type {
   FilesystemEntryMetadata,
+  ProjectCreateSyncDirectoryInput,
+  ProjectCreateWorkspaceUploadInput,
   FilesystemGetMetadataInput,
   FilesystemGetMetadataResult,
   ProjectReadFileInput,
@@ -13,6 +15,7 @@ import type {
 } from "@t3tools/contracts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { writeVerifiedSyncFile } from "@t3tools/shared/directorySync";
 import { isNetworkPath } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -139,6 +142,31 @@ export class WorkspaceFileSystem extends Context.Service<
     ) => Effect.Effect<
       ProjectReadFileResult,
       WorkspaceFileSystemError | WorkspacePaths.WorkspacePathOutsideRootError
+    >;
+    readonly createSyncDirectory: (
+      input: ProjectCreateSyncDirectoryInput,
+    ) => Effect.Effect<
+      void,
+      | WorkspaceFileSystemError
+      | WorkspacePaths.WorkspacePathOutsideRootError
+      | KnownWorkspaces.UnknownWorkspaceError
+    >;
+    readonly resolveUploadTarget: (
+      input: ProjectCreateSyncDirectoryInput,
+    ) => Effect.Effect<
+      string,
+      | WorkspaceFileSystemError
+      | WorkspacePaths.WorkspacePathOutsideRootError
+      | KnownWorkspaces.UnknownWorkspaceError
+    >;
+    readonly receiveUpload: (
+      input: ProjectCreateWorkspaceUploadInput,
+      contents: AsyncIterable<Uint8Array>,
+    ) => Effect.Effect<
+      void,
+      | WorkspaceFileSystemError
+      | WorkspacePaths.WorkspacePathOutsideRootError
+      | KnownWorkspaces.UnknownWorkspaceError
     >;
     /** Writes inside a known workspace only. */
     readonly writeFile: (
@@ -558,7 +586,7 @@ export const make = Effect.gen(function* () {
 
   // Resolve existing ancestors and reject dangling links so creation cannot follow symlinks outside root.
   const resolveWriteTarget = Effect.fn("WorkspaceFileSystem.resolveWriteTarget")(function* (
-    input: ProjectWriteFileInput,
+    input: Pick<ProjectWriteFileInput, "cwd" | "relativePath">,
   ) {
     const target = yield* workspacePaths.resolveRelativePathWithinRoot({
       workspaceRoot: input.cwd,
@@ -696,7 +724,77 @@ export const make = Effect.gen(function* () {
     return { relativePath: target.relativePath };
   });
 
-  return WorkspaceFileSystem.of({ getMetadata, readFile, writeFile });
+  const resolveUploadTarget: WorkspaceFileSystem["Service"]["resolveUploadTarget"] = Effect.fn(
+    "WorkspaceFileSystem.resolveUploadTarget",
+  )(function* (input) {
+    yield* knownWorkspaces.assertContains(input.cwd);
+    const { realTargetPath } = yield* resolveWriteTarget(input);
+    if (yield* isServerInternalPath(realTargetPath)) {
+      return yield* new WorkspaceFilePathEscapeError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedWorkspaceRoot: input.cwd,
+        resolvedPath: realTargetPath,
+      });
+    }
+    return realTargetPath;
+  });
+
+  const createSyncDirectory: WorkspaceFileSystem["Service"]["createSyncDirectory"] = Effect.fn(
+    "WorkspaceFileSystem.createSyncDirectory",
+  )(function* (input) {
+    const target = yield* resolveUploadTarget(input);
+    const created = yield* Effect.tryPromise({
+      try: () => NodeFSP.mkdir(target, { recursive: true }),
+      catch: (cause) =>
+        new WorkspaceFileSystemOperationError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+          resolvedPath: target,
+          operationPath: target,
+          operation: "make-directory",
+          cause,
+        }),
+    });
+    if (created !== undefined) yield* workspaceEntries.refresh(input.cwd);
+  });
+
+  const receiveUpload: WorkspaceFileSystem["Service"]["receiveUpload"] = Effect.fn(
+    "WorkspaceFileSystem.receiveUpload",
+  )(function* (input, contents) {
+    const target = yield* resolveUploadTarget(input);
+    const replaced = yield* Effect.tryPromise({
+      try: async () => {
+        const previous = await NodeFSP.lstat(target).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return null;
+          throw error;
+        });
+        if (previous && !previous.isFile()) throw new Error("The upload target is not a file.");
+        await NodeFSP.mkdir(path.dirname(target), { recursive: true });
+        await writeVerifiedSyncFile(target, input.file, contents);
+        return previous !== null;
+      },
+      catch: (cause) =>
+        new WorkspaceFileSystemOperationError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+          resolvedPath: target,
+          operationPath: target,
+          operation: "write-file",
+          cause,
+        }),
+    });
+    if (!replaced) yield* workspaceEntries.refresh(input.cwd);
+  });
+
+  return WorkspaceFileSystem.of({
+    getMetadata,
+    readFile,
+    writeFile,
+    createSyncDirectory,
+    resolveUploadTarget,
+    receiveUpload,
+  });
 });
 
 export const layer = Layer.effect(WorkspaceFileSystem, make);

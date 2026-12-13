@@ -1,82 +1,123 @@
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  AuthFilesystemWriteScope,
+  type DesktopDirectorySyncInput,
+  type DirectorySyncFile,
+  type EnvironmentId,
+  type ProjectId,
+} from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { AuthFilesystemReadScope, type EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
+
 import { resolveAssetUrl } from "~/assets/assetUrls";
-import { m } from "~/i18n/messages";
 import { assetEnvironment } from "~/state/assets";
 import { projectEnvironment } from "~/state/projects";
 import { readPreparedConnection, useEnvironmentScope } from "~/state/session";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
-import { toastManager } from "../ui/toast";
-import { runDirectorySync } from "./directorySyncFlow";
 
-export function useDirectorySync(environmentId: EnvironmentId) {
+const emptyTransfer = { files: [], directories: [], symlinks: [] };
+
+export function useDirectorySync(
+  environmentId: EnvironmentId,
+  projectId: ProjectId | undefined,
+  cwd: string,
+  directoryPath: string,
+) {
   const gt = useGT();
-  const allowed = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
-  const manifest = useAtomQueryRunner(projectEnvironment.directorySyncManifest, {
+  const canWrite = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
+  const loadManifest = useAtomQueryRunner(projectEnvironment.directorySyncManifest, {
     reportFailure: false,
     refresh: true,
   });
-  const createUrl = useAtomQueryRunner(assetEnvironment.createUrl, {
+  const createDownloadUrl = useAtomQueryRunner(assetEnvironment.createUrl, {
     reportFailure: false,
     refresh: true,
   });
-  if (!allowed || !window.desktopBridge?.syncDirectory) return null;
-  return (cwd: string, directoryPath: string) =>
-    void (async () => {
-      const httpBaseUrl = readPreparedConnection(environmentId)?.httpBaseUrl;
-      if (!httpBaseUrl) throw new Error("Reconnect to the environment and try again.");
-      let progress: string | undefined;
-      try {
-        const transferredFiles = await runDirectorySync({
-          sync: window.desktopBridge!.syncDirectory,
-          loadManifest: async () => {
-            progress = toastManager.add({ type: "loading", title: gt`Preparing directory sync` });
-            const result = await manifest({ environmentId, input: { cwd, directoryPath } });
-            if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-            return result.value;
-          },
-          createUrl: async (path) => {
-            const resourcePath = `${directoryPath.replace(/\/$/, "")}/${path}`;
-            const issued = await createUrl({
-              environmentId,
-              input: {
-                resource: {
-                  _tag: "draft-workspace-file",
-                  cwd,
-                  path: resourcePath,
-                  disposition: "attachment",
-                },
-              },
-            });
-            if (issued._tag === "Failure") throw squashAtomCommandFailure(issued);
-            const url = resolveAssetUrl(httpBaseUrl, issued.value.relativeUrl);
-            if (!url) throw new Error("The file could not be loaded.");
-            return url;
-          },
-          onProgress: (done, total) => {
-            if (progress)
-              toastManager.update(progress, {
-                title: gt`Syncing directory`,
-                description: `${done} / ${total}`,
-              });
-          },
-        });
-        if (transferredFiles !== null)
-          toastManager.add({
-            type: "success",
-            title: gt`Directory synchronized`,
-            description: `${transferredFiles} files`,
-          });
-      } finally {
-        if (progress) toastManager.close(progress);
-      }
-    })().catch((cause: unknown) =>
-      toastManager.add({
-        type: "error",
-        title: gt`Could not synchronize directory`,
-        description: thrownErrorMessage(cause, m) ?? gt`Please try again.`,
+  const createSyncDirectory = useAtomCommand(projectEnvironment.createSyncDirectory, {
+    reportFailure: false,
+  });
+  const createUpload = useAtomCommand(projectEnvironment.createWorkspaceUpload, {
+    reportFailure: false,
+  });
+
+  function baseUrl() {
+    const url = readPreparedConnection(environmentId)?.httpBaseUrl;
+    if (!url) throw new Error(gt`Reconnect to the environment and try again.`);
+    return url;
+  }
+
+  async function desktop(input: Partial<DesktopDirectorySyncInput>) {
+    const bridge = window.desktopBridge;
+    if (!bridge?.syncDirectory) throw new Error(gt`File sync requires the desktop app.`);
+    return bridge.syncDirectory({ ...emptyTransfer, ...input });
+  }
+
+  function workspacePath(path: string) {
+    return directoryPath === "." ? path : `${directoryPath.replace(/\/$/, "")}/${path}`;
+  }
+
+  return {
+    canWrite,
+    async loadRemote() {
+      const result = await loadManifest({ environmentId, input: { cwd, directoryPath } });
+      if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+      return result.value;
+    },
+    openLocal: (restoreFolder = false) =>
+      desktop({
+        remoteBaseUrl: baseUrl(),
+        folderScope: { environmentId, projectKey: projectId ?? cwd, directoryPath },
+        restoreFolder,
       }),
-    );
+    async loadLocal(sessionId: string) {
+      const result = await desktop({ sessionId, inspect: true });
+      if (!result?.manifest || !result.localPath) {
+        throw new Error(gt`The local folder could not be read.`);
+      }
+      return { path: result.localPath, manifest: result.manifest };
+    },
+    closeLocal: (sessionId: string) => desktop({ sessionId, finish: true }),
+    async downloadDirectory(sessionId: string, path: string) {
+      if (!(await desktop({ sessionId, directories: [path] })))
+        throw new Error(gt`File sync failed.`);
+    },
+    async uploadDirectory(path: string) {
+      const result = await createSyncDirectory({
+        environmentId,
+        input: { cwd, relativePath: workspacePath(path) },
+      });
+      if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+    },
+    async download(sessionId: string, file: DirectorySyncFile) {
+      const address = baseUrl();
+      const issued = await createDownloadUrl({
+        environmentId,
+        input: {
+          resource: {
+            _tag: "draft-workspace-file",
+            cwd,
+            path: workspacePath(file.path),
+            disposition: "attachment",
+          },
+        },
+      });
+      if (issued._tag === "Failure") throw squashAtomCommandFailure(issued);
+      const url = resolveAssetUrl(address, issued.value.relativeUrl);
+      if (!url) throw new Error(gt`The file could not be loaded.`);
+      const result = await desktop({ sessionId, files: [{ ...file, url }] });
+      if (!result) throw new Error(gt`The file could not be loaded.`);
+    },
+    async upload(sessionId: string, file: DirectorySyncFile) {
+      const issued = await createUpload({
+        environmentId,
+        input: { cwd, relativePath: workspacePath(file.path), file },
+      });
+      if (issued._tag === "Failure") throw squashAtomCommandFailure(issued);
+      const result = await desktop({
+        sessionId,
+        upload: { file, relativeUrl: issued.value.relativeUrl },
+      });
+      if (!result) throw new Error(gt`File sync failed.`);
+    },
+  };
 }

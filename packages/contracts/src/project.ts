@@ -340,18 +340,40 @@ export const ProjectListEntriesInput = Schema.Struct({
 });
 export type ProjectListEntriesInput = typeof ProjectListEntriesInput.Type;
 
+export const DirectorySyncFile = Schema.Struct({
+  path: Schema.NonEmptyString,
+  size: NonNegativeInt,
+  sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  mode: NonNegativeInt.check(Schema.isLessThanOrEqualTo(0o777)),
+  mtimeMs: Schema.Finite,
+});
+export type DirectorySyncFile = typeof DirectorySyncFile.Type;
+
 export const ProjectDirectorySyncManifestResult = Schema.Struct({
   directories: Schema.Array(Schema.String),
   symlinks: Schema.Array(Schema.Struct({ path: Schema.String, target: Schema.String })),
-  files: Schema.Array(
-    Schema.Struct({
-      path: Schema.NonEmptyString,
-      size: Schema.Number,
-      sha256: Schema.String,
-      mode: Schema.Number,
-      mtimeMs: Schema.Number,
-    }),
-  ),
+  files: Schema.Array(DirectorySyncFile),
+});
+export type ProjectDirectorySyncManifestResult = typeof ProjectDirectorySyncManifestResult.Type;
+
+export const WORKSPACE_UPLOAD_ROUTE_PREFIX = "/api/assets/workspace-upload";
+export const WORKSPACE_UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
+
+export const ProjectCreateSyncDirectoryInput = Schema.Struct({
+  cwd: TrimmedNonEmptyString,
+  relativePath: Schema.NonEmptyString,
+});
+export type ProjectCreateSyncDirectoryInput = typeof ProjectCreateSyncDirectoryInput.Type;
+
+export const ProjectCreateWorkspaceUploadInput = Schema.Struct({
+  cwd: TrimmedNonEmptyString,
+  relativePath: Schema.NonEmptyString,
+  file: DirectorySyncFile,
+});
+export type ProjectCreateWorkspaceUploadInput = typeof ProjectCreateWorkspaceUploadInput.Type;
+
+export const ProjectCreateWorkspaceUploadResult = Schema.Struct({
+  relativeUrl: Schema.String,
 });
 
 export const ProjectListEntriesResult = Schema.Struct({

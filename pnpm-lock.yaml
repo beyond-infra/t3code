@@ -1495,6 +1495,9 @@ importers:
       lucide-react:
         specifier: ^0.564.0
         version: 0.564.0(react@19.3.0)
+      p-limit:
+        specifier: 7.3.2
+        version: 7.3.2
       parse5:
         specifier: 8.0.1
         version: 8.0.1

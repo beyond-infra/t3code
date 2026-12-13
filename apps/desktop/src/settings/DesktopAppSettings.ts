@@ -35,6 +35,7 @@ export type CustomFrontend = typeof CustomFrontend.Type;
 
 export interface DesktopSettings {
   readonly customFrontend: CustomFrontend | null;
+  readonly directorySyncFolders: Readonly<Record<string, string>>;
   readonly localEnvironmentEnabled: boolean;
   readonly linuxPasswordStore: LinuxPasswordStorePreference;
   readonly mainWindowBounds: DesktopWindowBounds | null;
@@ -77,6 +78,7 @@ export const DEFAULT_MAIN_WINDOW_SIZE = {
 
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   customFrontend: null,
+  directorySyncFolders: {},
   localEnvironmentEnabled: true,
   linuxPasswordStore: DEFAULT_LINUX_PASSWORD_STORE,
   mainWindowBounds: null,
@@ -105,6 +107,7 @@ const optionalReadableKey = <S extends Schema.Top>(schema: S) =>
 
 const DesktopSettingsDocument = Schema.Struct({
   customFrontend: optionalReadableKey(CustomFrontend),
+  directorySyncFolders: optionalReadableKey(Schema.Record(Schema.String, Schema.NonEmptyString)),
   localEnvironmentEnabled: optionalReadableKey(Schema.Boolean),
   linuxPasswordStore: optionalReadableKey(Schema.Unknown),
   mainWindowBounds: optionalReadableKey(Schema.NullOr(DesktopWindowBoundsDocument)),
@@ -164,6 +167,10 @@ export class DesktopAppSettings extends Context.Service<
     readonly get: Effect.Effect<DesktopSettings>;
     readonly setCustomFrontend: (
       frontend: CustomFrontend | null,
+    ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
+    readonly setDirectorySyncFolder: (
+      key: string,
+      directory: string,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setLocalEnvironmentEnabled: (
       enabled: boolean,
@@ -238,6 +245,7 @@ function normalizeDesktopSettingsDocument(
 
   return {
     customFrontend: parsed.customFrontend ?? null,
+    directorySyncFolders: parsed.directorySyncFolders ?? defaultSettings.directorySyncFolders,
     localEnvironmentEnabled: parsed.localEnvironmentEnabled !== false,
     linuxPasswordStore: normalizeLinuxPasswordStorePreference(parsed.linuxPasswordStore),
     mainWindowBounds,
@@ -263,6 +271,9 @@ function toDesktopSettingsDocument(
   const document: Mutable<DesktopSettingsDocument> = {};
 
   if (settings.customFrontend) document.customFrontend = settings.customFrontend;
+  if (Object.keys(settings.directorySyncFolders).length > 0) {
+    document.directorySyncFolders = settings.directorySyncFolders;
+  }
   if (settings.localEnvironmentEnabled !== defaults.localEnvironmentEnabled) {
     document.localEnvironmentEnabled = settings.localEnvironmentEnabled;
   }
@@ -314,6 +325,12 @@ function setServerExposureMode(
         ...settings,
         serverExposureMode: requestedMode,
       };
+}
+
+function setDirectorySyncFolder(settings: DesktopSettings, key: string, directory: string) {
+  return settings.directorySyncFolders[key] === directory
+    ? settings
+    : { ...settings, directorySyncFolders: { ...settings.directorySyncFolders, [key]: directory } };
 }
 
 function setMainWindowBounds(
@@ -544,6 +561,9 @@ export const make = Effect.gen(function* () {
 
   return DesktopAppSettings.of({
     get: SynchronizedRef.get(settingsRef),
+    setDirectorySyncFolder: Effect.fn("desktop.settings.setDirectorySyncFolder")((key, directory) =>
+      persist((settings) => setDirectorySyncFolder(settings, key, directory)),
+    ),
     load: Effect.gen(function* () {
       const settings = yield* readSettings(
         fileSystem,
@@ -647,6 +667,10 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
       return DesktopAppSettings.of({
         get: SynchronizedRef.get(settingsRef),
         load: SynchronizedRef.get(settingsRef),
+        setDirectorySyncFolder: Effect.fn("DesktopAppSettings.setDirectorySyncFolder")(
+          (key, directory) =>
+            update((settings) => setDirectorySyncFolder(settings, key, directory)),
+        ),
         setMainWindowBounds: Effect.fn("DesktopAppSettings.setMainWindowBounds")(
           function (bounds, isMaximized) {
             return update((settings) => setMainWindowBounds(settings, bounds, isMaximized));

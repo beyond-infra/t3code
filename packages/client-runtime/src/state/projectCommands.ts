@@ -158,6 +158,16 @@ export function createProjectEnvironmentAtoms<R, E>(
           (result, isCurrent) => fileMetadata.rememberEntries(input.cwd, result.entries, isCurrent),
         ),
     }),
+    createSyncDirectory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:projects:create-sync-directory",
+      tag: WS_METHODS.projectsCreateSyncDirectory,
+      execute: (input) => requestGuarded(WS_METHODS.projectsCreateSyncDirectory, input),
+    }),
+    createWorkspaceUpload: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:projects:create-workspace-upload",
+      tag: WS_METHODS.projectsCreateWorkspaceUpload,
+      execute: (input) => requestGuarded(WS_METHODS.projectsCreateWorkspaceUpload, input),
+    }),
     directorySyncManifest: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:projects:directory-sync-manifest",
       tag: WS_METHODS.projectsDirectorySyncManifest,

@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type { ManagedPolicyLimits } from "@t3tools/contracts";
+import type { DesktopDirectorySyncResult, ManagedPolicyLimits } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { ManagedPolicyFileError } from "@t3tools/shared/managedPolicyFile";
 import * as FileSystem from "effect/FileSystem";
@@ -545,5 +546,64 @@ it.effect("directory sync uses the chosen destination and reuses its session", (
         event,
       )
       .pipe(Effect.provide(layer));
-  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  }).pipe(
+    Effect.provide(Layer.mergeAll(NodeServices.layer, DesktopAppSettings.layerTest())),
+    Effect.scoped,
+  ),
+);
+
+it.effect("remembers a folder for the matching project scope and detects when it is gone", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sync-project-test-" });
+    const destination = path.join(root, "chosen");
+    yield* fs.makeDirectory(destination);
+    showOpenDialog.mockClear();
+    showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [destination] });
+    const main = { id: 18, webContents: { id: 18 } } as unknown as Electron.BrowserWindow;
+    const event = { sender: { id: 18 } } as Electron.IpcMainInvokeEvent;
+    const layer = Layer.mock(ElectronWindow.ElectronWindow)({ main: Effect.succeedSome(main) });
+    const scope = {
+      environmentId: EnvironmentId.make("test-server"),
+      projectKey: "alpha",
+      directoryPath: ".",
+    };
+    const input = { directories: [], symlinks: [], files: [] };
+    const choose = (folderScope = scope, restoreFolder = false) =>
+      syncDirectoryToLocal
+        .handler({ ...input, folderScope, restoreFolder, inspect: true }, event)
+        .pipe(Effect.provide(layer));
+    const close = (sessionId: string) =>
+      syncDirectoryToLocal
+        .handler({ ...input, sessionId, finish: true }, event)
+        .pipe(Effect.provide(layer));
+
+    assert.isNull(yield* choose(scope, true));
+    assert.equal(showOpenDialog.mock.calls.length, 0);
+    const chosen = (yield* choose()) as DesktopDirectorySyncResult | null;
+    assert.isNotNull(chosen);
+    yield* close(chosen!.sessionId);
+    const restored = (yield* choose(scope, true)) as DesktopDirectorySyncResult | null;
+    assert.equal(restored?.localPath, yield* fs.realPath(destination));
+    yield* close(restored!.sessionId);
+    assert.isNull(yield* choose({ ...scope, projectKey: "beta" }, true));
+    assert.isNull(
+      yield* choose({ ...scope, environmentId: EnvironmentId.make("other-server") }, true),
+    );
+    assert.isNull(yield* choose({ ...scope, directoryPath: "docs" }, true));
+    assert.equal(showOpenDialog.mock.calls.length, 1);
+
+    showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] });
+    assert.isNull(yield* choose());
+    assert.include(showOpenDialog.mock.lastCall?.[1], {
+      defaultPath: yield* fs.realPath(destination),
+    });
+    yield* fs.remove(destination);
+    assert.isNull(yield* choose(scope, true));
+    assert.equal(showOpenDialog.mock.calls.length, 2);
+  }).pipe(
+    Effect.provide(Layer.mergeAll(NodeServices.layer, DesktopAppSettings.layerTest())),
+    Effect.scoped,
+  ),
 );

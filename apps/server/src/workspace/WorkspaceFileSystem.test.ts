@@ -80,6 +80,57 @@ const writeTextFile = Effect.fn("writeTextFile")(function* (
 });
 
 it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (it) => {
+  it.effect("overwrites a binary file only after a verified workspace upload", () =>
+    Effect.gen(function* () {
+      const service = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* makeTempDir;
+      const relativePath = "folder/report.bin";
+      yield* writeTextFile(cwd, relativePath, "original");
+      const absolutePath = path.join(cwd, relativePath);
+      const bytes = new Uint8Array([0, 255, 7]);
+      const file = {
+        path: relativePath,
+        size: bytes.length,
+        sha256: "92e469e6f34332f611f46cc5371592264628458db80d2a9c40310daec8384d23",
+        mode: 0o644,
+        mtimeMs: 1600000000000,
+      };
+      const input = { cwd, relativePath, file };
+      const chunks = async function* (contents: Uint8Array) {
+        yield contents;
+      };
+      const rejected = yield* Effect.flip(
+        service.receiveUpload(input, chunks(new Uint8Array([0, 255, 8]))),
+      );
+      expect(rejected._tag).toBe("WorkspaceFileSystemOperationError");
+      expect(yield* fs.readFileString(absolutePath)).toBe("original");
+      expect(yield* fs.readDirectory(path.dirname(absolutePath))).toEqual(["report.bin"]);
+      yield* service.receiveUpload(input, chunks(bytes));
+      expect(Array.from(yield* fs.readFile(absolutePath))).toEqual(Array.from(bytes));
+    }),
+  );
+
+  it.effect("creates nested empty sync folders without replacing files", () =>
+    Effect.gen(function* () {
+      const service = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* makeTempDir;
+      yield* writeTextFile(cwd, "docs/report.txt", "original");
+      const input = { cwd, relativePath: "docs/nested/empty" };
+      yield* service.createSyncDirectory(input);
+      yield* service.createSyncDirectory(input);
+      expect(yield* fs.readDirectory(path.join(cwd, input.relativePath))).toEqual([]);
+      const error = yield* Effect.flip(
+        service.createSyncDirectory({ cwd, relativePath: "docs/report.txt" }),
+      );
+      expect(error._tag).toBe("WorkspaceFileSystemOperationError");
+      expect(yield* fs.readFileString(path.join(cwd, "docs/report.txt"))).toBe("original");
+    }),
+  );
+
   describe("getMetadata", () => {
     it.effect(
       "reports actual kinds for extensionless files, dotfiles, and dotted directories",

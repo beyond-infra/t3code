@@ -321,6 +321,9 @@ import {
   ProjectCreateFromThreadInput,
   ProjectCreateFromThreadResult,
   ProjectEnsureScratchResult,
+  ProjectCreateSyncDirectoryInput,
+  ProjectCreateWorkspaceUploadInput,
+  ProjectCreateWorkspaceUploadResult,
   ProjectDirectorySyncManifestResult,
   ProjectListEntriesError,
   ProjectListEntriesInput,
@@ -520,6 +523,8 @@ import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 export const WS_METHODS = {
   projectsListEntries: "projects.listEntries",
   projectsDirectorySyncManifest: "projects.directorySyncManifest",
+  projectsCreateSyncDirectory: "projects.createSyncDirectory",
+  projectsCreateWorkspaceUpload: "projects.createWorkspaceUpload",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",
   projectsReadFile: "projects.readFile",
   projectsSearchContents: "projects.searchContents",
@@ -1777,6 +1782,18 @@ const WsProjectsSearchContentsRpc = Rpc.make(WS_METHODS.projectsSearchContents, 
   error: Schema.Union([ProjectSearchContentsError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectsCreateSyncDirectoryRpc = Rpc.make(WS_METHODS.projectsCreateSyncDirectory, {
+  payload: ProjectCreateSyncDirectoryInput,
+  success: Schema.Void,
+  error: Schema.Union([ProjectWriteFileError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectsCreateWorkspaceUploadRpc = Rpc.make(WS_METHODS.projectsCreateWorkspaceUpload, {
+  payload: ProjectCreateWorkspaceUploadInput,
+  success: ProjectCreateWorkspaceUploadResult,
+  error: Schema.Union([ProjectWriteFileError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectsDirectorySyncManifestRpc = Rpc.make(WS_METHODS.projectsDirectorySyncManifest, {
   payload: ProjectListEntriesInput,
   success: ProjectDirectorySyncManifestResult,
@@ -2865,6 +2882,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeProjectClonesRpc,
   WsProjectsListEntriesRpc,
   WsProjectsDirectorySyncManifestRpc,
+  WsProjectsCreateSyncDirectoryRpc,
+  WsProjectsCreateWorkspaceUploadRpc,
   WsProjectsListIgnoredFilesRpc,
   WsProjectsReadFileRpc,
   WsProjectsSearchContentsRpc,

@@ -6,14 +6,14 @@ import type {
   ContextMenuItem as TreeContextMenuItem,
   ContextMenuOpenContext as TreeContextMenuOpenContext,
 } from "@pierre/trees";
-import type { ContextMenuSource, EnvironmentId, ProjectEntry } from "@t3tools/contracts";
+import type { ContextMenuSource, EnvironmentId, ProjectEntry, ProjectId } from "@t3tools/contracts";
 import { FileTree, useFileTree, useFileTreeSearch, useFileTreeSelector } from "@pierre/trees/react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
 import { T, useGT, useMessages } from "gt-react";
-import { ChevronsDownUpIcon, ChevronsUpDownIcon, DownloadIcon } from "lucide-react";
+import { ChevronsDownUpIcon, ChevronsUpDownIcon, ArrowLeftRightIcon } from "lucide-react";
 import { type Ref, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { Button } from "~/components/ui/button";
@@ -48,7 +48,9 @@ import { buildFileTreePathUpdates, shouldRebuildFileTree } from "./fileTreePathR
 import { loadFileAncestors } from "./loadFileAncestors";
 import { useDirectoryEntries } from "./useDirectoryEntries";
 import { useFileDownload } from "./useFileDownload";
-import { useDirectorySync } from "./useDirectorySync";
+import { DirectorySyncDialog } from "./DirectorySyncDialog";
+import { AuthFilesystemReadScope } from "@t3tools/contracts";
+import { useEnvironmentScope } from "~/state/session";
 import { useProjectPathSearch } from "~/state/queries";
 import type { FileTabMode } from "~/rightPanelStore";
 import { isMacPlatform } from "~/lib/utils";
@@ -57,6 +59,7 @@ import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 
 interface FileBrowserPanelProps {
   environmentId: EnvironmentId;
+  projectId?: ProjectId | undefined;
   cwd: string;
   projectName: string;
   selectedPath: string | null;
@@ -174,6 +177,7 @@ const MAX_FOLDERS_OPENED_WITH_PARENT = 16;
 
 export default function FileBrowserPanel({
   environmentId,
+  projectId,
   cwd,
   projectName,
   selectedPath,
@@ -193,7 +197,9 @@ export default function FileBrowserPanel({
   const composerRef = useComposerHandleContext();
   const fileContextMenu = useFileContextMenu(environmentId);
   const downloadFile = useFileDownload(environmentId);
-  const syncDirectory = useDirectorySync(environmentId);
+  const canReadSyncFiles = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
+  const syncDirectory = !hostFolder && canReadSyncFiles && !!window.desktopBridge?.syncDirectory;
+  const [syncPath, setSyncPath] = useState<string | null>(null);
   const {
     entries: directoryEntries,
     load,
@@ -268,7 +274,7 @@ export default function FileBrowserPanel({
               ? [{ id: "download", label: gt({ context: "verb, saves a file" })`Download` }]
               : []),
             ...(syncDirectory && item.kind === "directory"
-              ? [{ id: "sync-directory", label: gt`Sync to this computer` }]
+              ? [{ id: "sync-directory", label: gt`File sync…` }]
               : []),
             { id: "copy-path", label: gt`Copy path` },
             { id: "copy-mention", label: gt`Copy mention` },
@@ -290,7 +296,7 @@ export default function FileBrowserPanel({
           return;
         }
         if (clicked === "sync-directory") {
-          syncDirectory?.(cwd, relativePath);
+          setSyncPath(relativePath);
           return;
         }
         if (clicked === "download") {
@@ -686,13 +692,13 @@ export default function FileBrowserPanel({
                 type="button"
                 size="icon-xs"
                 variant="ghost"
-                aria-label={gt`Sync project to this computer`}
-                onClick={() => syncDirectory(cwd, ".")}
+                aria-label={gt`Sync project files`}
+                onClick={() => setSyncPath(".")}
               />
             }
-            label={gt`Sync project to this computer`}
+            label={gt`Sync project files`}
           >
-            <DownloadIcon className="size-3.5" />
+            <ArrowLeftRightIcon className="size-3.5" />
           </SharedTooltipTrigger>
         ) : null}
         <FileSearchField
@@ -799,6 +805,17 @@ export default function FileBrowserPanel({
           onPointerOver={titleClippedPierreTreeRow}
         />
       )}
+      {syncPath !== null ? (
+        <DirectorySyncDialog
+          key={`${environmentId}:${projectId ?? ""}:${cwd}:${syncPath}`}
+          environmentId={environmentId}
+          projectId={projectId}
+          cwd={cwd}
+          directoryPath={syncPath}
+          onClose={() => setSyncPath(null)}
+          onUpload={handleRefresh}
+        />
+      ) : null}
     </div>
   );
 }

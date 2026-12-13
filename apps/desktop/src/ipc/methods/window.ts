@@ -1,8 +1,10 @@
-import { syncDirectory } from "../../directorySync.ts";
+import { readSyncUploadFile, syncDirectory } from "../../directorySync.ts";
 import {
   ContextMenuItemSchema,
   ContextMenuSource,
   DesktopAppBrandingSchema,
+  DesktopDirectorySyncInput,
+  DesktopDirectorySyncResult,
   DatabaseMigrationProgress,
   DesktopEnvironmentBootstrapSchema,
   DesktopMediaReadSchema,
@@ -14,9 +16,11 @@ import {
   PRIMARY_LOCAL_ENVIRONMENT_ID,
   REMOTE_CAPABLE_EDITOR_IDS,
   SystemSettingsPaneSchema,
+  WORKSPACE_UPLOAD_ROUTE_PREFIX,
   type DesktopEnvironmentBootstrap,
   type PickedThemeFile,
 } from "@t3tools/contracts";
+import { createDirectorySyncManifest } from "@t3tools/shared/directorySync";
 import { PROJECT_FAVICON_EXTENSIONS } from "@t3tools/shared/projectFavicon";
 import { resolveEditorCommand } from "@t3tools/shared/editor";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -24,6 +28,7 @@ import { isRelayTracingEnabled } from "@t3tools/shared/otelEnvironment";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Effect from "effect/Effect";
+import * as Clock from "effect/Clock";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Ref from "effect/Ref";
@@ -725,37 +730,32 @@ export const restartAudioService = DesktopIpc.makeIpcMethod({
   handler: ElectronAudio.restart,
 });
 
-const directorySyncSessions = new Map<string, { path: string; owner: number; lastUsed: number }>();
+const directorySyncSessions = new Map<
+  string,
+  { path: string; owner: number; lastUsed: number; remoteBaseUrl?: string }
+>();
+const encodeDirectorySyncKey = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Array(Schema.String)),
+);
 
 export const syncDirectoryToLocal = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.SYNC_DIRECTORY_CHANNEL,
-  payload: Schema.Struct({
-    sessionId: Schema.optional(Schema.String),
-    finish: Schema.optional(Schema.Boolean),
-    checkOnly: Schema.optional(Schema.Boolean),
-    directories: Schema.Array(Schema.String),
-    symlinks: Schema.Array(Schema.Struct({ path: Schema.String, target: Schema.String })),
-    files: Schema.Array(
-      Schema.Struct({
-        path: Schema.String,
-        size: Schema.Number,
-        sha256: Schema.String,
-        mode: Schema.Number,
-        mtimeMs: Schema.Number,
-        url: Schema.String,
-      }),
-    ),
-  }),
-  result: Schema.NullOr(
-    Schema.Struct({
-      sessionId: Schema.String,
-      transferredFiles: Schema.Number,
-      transferredBytes: Schema.Number,
-      needsTransfer: Schema.optional(Schema.Boolean),
-    }),
-  ),
+  payload: DesktopDirectorySyncInput,
+  result: Schema.NullOr(DesktopDirectorySyncResult),
   handler: Effect.fn("desktop.ipc.window.syncDirectory")(function* (
-    { files, directories, symlinks, sessionId, finish, checkOnly },
+    {
+      files,
+      directories,
+      symlinks,
+      sessionId,
+      finish,
+      checkOnly,
+      inspect,
+      remoteBaseUrl,
+      folderScope,
+      restoreFolder,
+      upload,
+    },
     event,
   ) {
     const window = yield* (yield* ElectronWindow.ElectronWindow).main;
@@ -765,8 +765,7 @@ export const syncDirectoryToLocal = DesktopIpc.makeIpcMethod({
       window.value.webContents.id !== event.sender.id
     )
       return null;
-    // @effect-diagnostics-next-line globalDateInEffect:off - Expire only transient in-memory session handles.
-    const now = Date.now();
+    const now = yield* Clock.currentTimeMillis;
     for (const [id, session] of directorySyncSessions) {
       if (now - session.lastUsed > 24 * 60 * 60 * 1000) directorySyncSessions.delete(id);
     }
@@ -775,15 +774,51 @@ export const syncDirectoryToLocal = DesktopIpc.makeIpcMethod({
     if (id && (!session || session.owner !== event.sender.id))
       throw new Error("Sync session expired");
     if (!session) {
-      const selected = yield* Effect.promise(() =>
-        Electron.dialog.showOpenDialog(window.value, {
-          properties: ["openDirectory", "createDirectory"],
-        }),
-      );
-      if (selected.canceled || !selected.filePaths[0]) return null;
+      const settings = yield* DesktopAppSettings.DesktopAppSettings;
+      const fs = yield* FileSystem.FileSystem;
+      const key = folderScope
+        ? yield* encodeDirectorySyncKey([
+            folderScope.environmentId,
+            folderScope.projectKey,
+            folderScope.directoryPath,
+          ])
+        : undefined;
+      const saved = key ? (yield* settings.get).directorySyncFolders[key] : undefined;
+      const savedPath = saved
+        ? yield* Effect.gen(function* () {
+            const resolved = yield* fs.realPath(saved);
+            if (resolved !== saved) return null;
+            return (yield* fs.stat(resolved)).type === "Directory" ? resolved : null;
+          }).pipe(Effect.orElseSucceed(() => null))
+        : null;
+      let localPath = savedPath;
+      if (!restoreFolder) {
+        const selected = yield* Effect.promise(() =>
+          Electron.dialog.showOpenDialog(window.value, {
+            properties: ["openDirectory", "createDirectory"],
+            ...(savedPath ? { defaultPath: savedPath } : {}),
+          }),
+        );
+        if (selected.canceled || !selected.filePaths[0]) return null;
+        localPath = yield* fs.realPath(selected.filePaths[0]);
+        if (key) {
+          yield* settings.setDirectorySyncFolder(key, localPath).pipe(
+            Effect.tapError((error) =>
+              Effect.logWarning("Could not remember the sync folder", error),
+            ),
+            Effect.ignore,
+          );
+        }
+      }
+      if (!localPath) return null;
       // @effect-diagnostics-next-line cryptoRandomUUIDInEffect:off - Local opaque session handle.
       id = globalThis.crypto.randomUUID();
-      session = { path: selected.filePaths[0], owner: event.sender.id, lastUsed: now };
+      session = {
+        path: localPath,
+        owner: event.sender.id,
+        lastUsed: now,
+        ...(remoteBaseUrl ? { remoteBaseUrl } : {}),
+      };
       directorySyncSessions.set(id, session);
     }
     const currentId = id!;
@@ -793,6 +828,43 @@ export const syncDirectoryToLocal = DesktopIpc.makeIpcMethod({
       return { sessionId: currentId, transferredFiles: 0, transferredBytes: 0 };
     }
     const destination = session.path;
+    if (inspect) {
+      const manifest = yield* Effect.promise(() => createDirectorySyncManifest(destination, "."));
+      return {
+        sessionId: currentId,
+        transferredFiles: 0,
+        transferredBytes: 0,
+        localPath: destination,
+        manifest,
+      };
+    }
+    if (upload) {
+      const base = session.remoteBaseUrl;
+      if (!base) throw new Error("The file sync connection is missing.");
+      const url = new URL(upload.relativeUrl, base);
+      if (
+        !/^https?:$/.test(url.protocol) ||
+        url.origin !== new URL(base).origin ||
+        url.username ||
+        url.password ||
+        !url.pathname.startsWith(`${WORKSPACE_UPLOAD_ROUTE_PREFIX}/`)
+      ) {
+        throw new Error("Invalid upload URL.");
+      }
+      yield* Effect.promise(async () => {
+        const response = await window.value.webContents.session.fetch(url.toString(), {
+          method: "POST",
+          redirect: "error",
+          credentials: "omit",
+          headers: { "content-type": "application/octet-stream" },
+          body: await readSyncUploadFile(destination, upload.file),
+        });
+        if (!response.ok)
+          throw new Error((await response.text()) || `Upload failed: ${response.status}`);
+      });
+      session.lastUsed = yield* Clock.currentTimeMillis;
+      return { sessionId: currentId, transferredFiles: 1, transferredBytes: upload.file.size };
+    }
     const needsTransferSignal = new Error("File transfer required");
     const result = yield* Effect.promise(() =>
       syncDirectory(
@@ -821,8 +893,7 @@ export const syncDirectoryToLocal = DesktopIpc.makeIpcMethod({
           throw error;
         }),
     );
-    // @effect-diagnostics-next-line globalDateInEffect:off - Refresh the idle timer after a long transfer.
-    session.lastUsed = Date.now();
+    session.lastUsed = yield* Clock.currentTimeMillis;
     return { sessionId: currentId, ...result };
   }),
 });

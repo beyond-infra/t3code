@@ -2,6 +2,7 @@ import {
   AuthEnvironmentMaintainScope,
   AuthDiagnosticsReadScope,
   AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   AuthAccessWriteScope,
@@ -43,6 +44,15 @@ describe("RPC authorization scopes", () => {
   it("requires filesystem read permission for directory synchronization manifests", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.projectsDirectorySyncManifest)).toBe(
       AuthFilesystemReadScope,
+    );
+  });
+
+  it("requires filesystem write permission for workspace sync uploads and new directories", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.projectsCreateSyncDirectory)).toBe(
+      AuthFilesystemWriteScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.projectsCreateWorkspaceUpload)).toBe(
+      AuthFilesystemWriteScope,
     );
   });
 

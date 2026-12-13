@@ -96,6 +96,21 @@ function writeSettingsPatch(patch: typeof DesktopSettingsPatch.Type) {
 }
 
 describe("DesktopSettings", () => {
+  it.effect("reloads remembered project folders from desktop settings", () =>
+    withSettings(
+      Effect.gen(function* () {
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        yield* settings.setDirectorySyncFolder("alpha", "/projects/alpha");
+        yield* settings.setDirectorySyncFolder("beta", "/projects/beta");
+        yield* settings.setDirectorySyncFolder("alpha", "/new/alpha");
+        assert.deepEqual((yield* settings.load).directorySyncFolders, {
+          alpha: "/new/alpha",
+          beta: "/projects/beta",
+        });
+      }),
+    ),
+  );
+
   it.effect(
     "persists disabling and re-enabling local execution without clearing backend settings",
     () =>
@@ -251,6 +266,7 @@ describe("DesktopSettings", () => {
 
         assert.deepEqual(yield* settings.load, {
           customFrontend: null,
+          directorySyncFolders: {},
           linuxPasswordStore: "auto",
           localEnvironmentEnabled: true,
           mainWindowBounds: null,
@@ -281,6 +297,7 @@ describe("DesktopSettings", () => {
 
         assert.deepEqual(yield* settings.load, {
           customFrontend: null,
+          directorySyncFolders: {},
           linuxPasswordStore: "auto",
           localEnvironmentEnabled: true,
           mainWindowBounds: null,
