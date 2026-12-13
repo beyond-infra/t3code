@@ -177,6 +177,7 @@ const makeWindowsPayloadFixture = Effect.fn("test.makeWindowsPayloadFixture")(fu
 const makePackagedAppFixture = Effect.fn("test.makePackagedAppFixture")(function* (input: {
   readonly serverEntrySource?: string;
   readonly resourcesPath?: string;
+  readonly omitDesktopEntry?: string;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -185,6 +186,13 @@ const makePackagedAppFixture = Effect.fn("test.makePackagedAppFixture")(function
   const serverEntryPath = path.join(sourceDir, "apps/server/dist/bin.mjs");
   yield* fs.makeDirectory(path.dirname(serverEntryPath), { recursive: true });
   yield* fs.writeFileString(serverEntryPath, input.serverEntrySource ?? "console.log('server');\n");
+  const desktopDist = path.join(sourceDir, "apps/desktop/dist-electron");
+  yield* fs.makeDirectory(desktopDist, { recursive: true });
+  for (const entry of ["boot.cjs", "compileCache.cjs", "main.cjs", "preload.cjs"]) {
+    if (entry !== input.omitDesktopEntry) {
+      yield* fs.writeFileString(path.join(desktopDist, entry), "module.exports = {};\n");
+    }
+  }
 
   const stageDistDir = path.join(tempDir, "dist");
   const resourcesDir = path.join(
@@ -816,6 +824,19 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         if (Exit.isFailure(exit)) {
           assert.include(Cause.pretty(exit.cause), "node_modules/native/addon.node");
         }
+      }),
+    ),
+  );
+
+  it.effect("rejects a macOS app missing its desktop main bundle", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fixture = yield* makePackagedAppFixture({ omitDesktopEntry: "main.cjs" });
+        const error = yield* validateMacPackagedPayload(fixture).pipe(Effect.flip);
+
+        assert.instanceOf(error, BundleNotSelfContainedError);
+        assert.include(error.output, "Invalid desktop startup file");
+        assert.include(error.output, "main.cjs");
       }),
     ),
   );

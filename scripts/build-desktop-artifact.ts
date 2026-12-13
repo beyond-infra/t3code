@@ -3643,6 +3643,20 @@ export const validateMacPackagedPayload = Effect.fn("desktopArtifact.validateMac
       return yield* new MacPackagedAppMissingError({ stageDistDir: input.stageDistDir });
     }
     for (const asarPath of asarPaths) {
+      for (const name of ["boot.cjs", "compileCache.cjs", "main.cjs", "preload.cjs"]) {
+        const entry = path.join("apps", "desktop", "dist-electron", name);
+        yield* Effect.try({
+          try: () => {
+            const file = statFile(asarPath, entry);
+            if (!("size" in file) || file.size === 0) throw new Error("Expected a nonempty file");
+          },
+          catch: (cause) =>
+            new BundleNotSelfContainedError({
+              exitCode: -1,
+              output: `Invalid desktop startup file ${entry} in ${asarPath}: ${String(cause)}`,
+            }),
+        });
+      }
       yield* verifyPackagedBundleIsSelfContained({ asarPath, verbose: input.verbose ?? false });
     }
     yield* Effect.log(
